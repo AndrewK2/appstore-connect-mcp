@@ -136,13 +136,17 @@ function createMcpServer(): Server {
         },
         {
           name: 'get_builds',
-          description: 'Get TestFlight build information for an app',
+          description: 'Get TestFlight builds for an app, newest upload first, with version, build number and expiry',
           inputSchema: {
             type: 'object',
             properties: {
               appId: {
                 type: 'string',
                 description: 'The App Store Connect app ID',
+              },
+              limit: {
+                type: 'number',
+                description: 'Maximum number of builds to return (default: 20, max: 200)',
               },
             },
             required: ['appId'],
@@ -456,21 +460,24 @@ function createMcpServer(): Server {
         }
 
         case 'get_builds': {
-          const { appId } = args as { appId: string };
-          const builds = await appStoreClient.getBuilds(appId);
+          const { appId, limit } = args as { appId: string; limit?: number };
+          const { builds, total } = await appStoreClient.getBuilds(appId, limit);
+          const formatDate = (value?: string) => (value ? new Date(value).toISOString().replace('T', ' ').slice(0, 16) + ' UTC' : 'N/A');
+          const shown = total !== undefined && total > builds.length ? `${builds.length} newest of ${total}` : `${builds.length}`;
 
           return {
             content: [
               {
                 type: 'text',
-                text: `TestFlight Builds for App ${appId}:
+                text: `TestFlight Builds for App ${appId} (${shown}, newest first):
 
 ${builds
   .map(
     (build, index) =>
-      `${index + 1}. Version ${build.version} (Build ${build.buildNumber})
+      `${index + 1}. Version ${build.version ?? 'N/A'} (Build ${build.buildNumber})${build.platform ? ` - ${build.platform}` : ''}
    • Processing State: ${build.processingState}
-   • Uploaded: ${new Date(build.uploadedDate).toLocaleDateString()}
+   • Uploaded: ${formatDate(build.uploadedDate)}
+   • TestFlight: ${build.expired ? 'expired' : `expires ${formatDate(build.expirationDate)}`}
    • Build ID: ${build.id}`
   )
   .join('\n\n')}`,

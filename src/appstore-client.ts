@@ -231,18 +231,39 @@ export class AppStoreConnectClient {
   /**
    * Get build information (TestFlight builds)
    */
-  async getBuilds(appId: string): Promise<any[]> {
+  async getBuilds(appId: string, limit = 20): Promise<{ builds: any[]; total?: number }> {
     try {
-      const endpoint = `/v1/apps/${appId}/builds`;
+      // /v1/apps/{id}/builds can't sort, so ask /v1/builds for the newest first.
+      // A build's own `version` is its build number (CFBundleVersion); the
+      // marketing version (CFBundleShortVersionString) lives on its preReleaseVersion.
+      const pageSize = Math.min(Math.max(Math.floor(limit) || 20, 1), 200);
+      const endpoint =
+        `/v1/builds?filter[app]=${encodeURIComponent(appId)}&sort=-uploadedDate&limit=${pageSize}` +
+        `&include=preReleaseVersion` +
+        `&fields[builds]=version,uploadedDate,expirationDate,expired,processingState,preReleaseVersion` +
+        `&fields[preReleaseVersions]=version,platform`;
       const data = await this.makeRequest(endpoint);
-      
-      return data.data?.map((build: any) => ({
-        id: build.id,
-        version: build.attributes.version,
-        buildNumber: build.attributes.build,
-        processingState: build.attributes.processingState,
-        uploadedDate: build.attributes.uploadedDate,
-      })) || [];
+
+      const preReleaseVersions = new Map<string, any>(
+        (data.included || [])
+          .filter((item: any) => item.type === 'preReleaseVersions')
+          .map((item: any) => [item.id, item.attributes])
+      );
+
+      const builds = data.data?.map((build: any) => {
+        const preRelease = preReleaseVersions.get(build.relationships?.preReleaseVersion?.data?.id);
+        return {
+          id: build.id,
+          version: preRelease?.version,
+          platform: preRelease?.platform,
+          buildNumber: build.attributes.version,
+          processingState: build.attributes.processingState,
+          uploadedDate: build.attributes.uploadedDate,
+          expirationDate: build.attributes.expirationDate,
+          expired: build.attributes.expired,
+        };
+      }) || [];
+      return { builds, total: data.meta?.paging?.total };
     } catch (error: any) {
       console.error('Error getting builds:', error);
       throw new Error(`Failed to fetch builds from Apple Store Connect: ${error.message}`);
