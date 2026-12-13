@@ -10,7 +10,7 @@ export class AuthService {
     
     const token = jwt.sign({}, privateKey, {
       algorithm: 'ES256',
-      expiresIn: '20m', // App Store Connect tokens can be valid for up to 20 minutes
+      expiresIn: '10m', // Apple rejects tokens valid for 19-20 minutes, despite documenting 20
       audience: 'appstoreconnect-v1',
       keyid: this.config.keyId,
       issuer: this.config.issuerId,

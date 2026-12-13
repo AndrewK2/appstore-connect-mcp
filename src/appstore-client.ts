@@ -74,7 +74,7 @@ export class AppStoreConnectClient {
     try {
       const payload = {
         iss: this.config.issuerId,
-        exp: Math.floor(Date.now() / 1000) + (20 * 60), // 20 minutes
+        exp: Math.floor(Date.now() / 1000) + (10 * 60), // 10 minutes: Apple rejects tokens valid for 19-20 minutes
         aud: 'appstoreconnect-v1'
       };
 

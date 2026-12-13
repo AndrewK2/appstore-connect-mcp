@@ -33,7 +33,7 @@ export class AppStoreConnectService {
    */
   private generateToken(): string {
     const now = Math.floor(Date.now() / 1000);
-    const expiry = now + (20 * 60); // 20 minutes
+    const expiry = now + (10 * 60); // 10 minutes: Apple rejects tokens valid for 19-20 minutes
     
     const payload = {
       iss: this.config.issuerId,
