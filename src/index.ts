@@ -362,6 +362,56 @@ function createMcpServer(): Server {
             required: ['appId'],
           },
         },
+        {
+          name: 'get_app_store_version_localizations',
+          description: 'Get the store texts of an app store version for every language: description, keywords, promotional text, what\'s new, support and marketing URLs',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              versionId: {
+                type: 'string',
+                description: 'The ID of the app store version (from list_app_store_versions)',
+              },
+              locale: {
+                type: 'string',
+                description: 'Only this locale (e.g. "en-US"); all locales when omitted',
+              },
+            },
+            required: ['versionId'],
+          },
+        },
+        {
+          name: 'get_app_info_localizations',
+          description: 'Get the app name, subtitle and privacy policy URL/text for every language, for each app info record (live and editable)',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              appId: {
+                type: 'string',
+                description: 'The ID of the app',
+              },
+            },
+            required: ['appId'],
+          },
+        },
+        {
+          name: 'list_screenshots',
+          description: 'List the screenshot sets of an app store version per language and display type, with each screenshot\'s file name, size, state and image URL, in display order',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              versionId: {
+                type: 'string',
+                description: 'The ID of the app store version (from list_app_store_versions)',
+              },
+              locale: {
+                type: 'string',
+                description: 'Only this locale (e.g. "en-US"); all locales when omitted',
+              },
+            },
+            required: ['versionId'],
+          },
+        },
       ],
     };
   });
@@ -381,7 +431,7 @@ function createMcpServer(): Server {
                 text: `Found ${apps.length} apps:\n\n${apps
                   .map(
                     (app) =>
-                      `• ${app.name} (${app.bundleId})\n  Status: ${app.status}\n  App Store ID: ${app.appStoreId || 'N/A'}\n  Platform: ${app.platform || 'N/A'}`
+                      `• ${app.name} (${app.bundleId})\n  App ID: ${app.id}\n  SKU: ${app.sku || 'N/A'}\n  Primary language: ${app.primaryLocale || 'N/A'}`
                   )
                   .join('\n\n')}`,
               },
@@ -411,10 +461,10 @@ function createMcpServer(): Server {
                 text: `App Information:
 • Name: ${appInfo.name}
 • Bundle ID: ${appInfo.bundleId}
-• App Store ID: ${appInfo.appStoreId || 'N/A'}
-• Status: ${appInfo.status}
-• Version: ${appInfo.version || 'N/A'}
-• Platform: ${appInfo.platform || 'N/A'}`,
+• App ID: ${appInfo.id}
+• SKU: ${appInfo.sku || 'N/A'}
+• Primary language: ${appInfo.primaryLocale || 'N/A'}
+• Content rights declaration: ${appInfo.contentRightsDeclaration || 'N/A'}`,
               },
             ],
           };
@@ -827,6 +877,95 @@ ${details.primarySubcategoryTwo ? `• Primary Subcategory 2: ${details.primaryS
 ${details.secondaryCategory ? `• Secondary Category: ${details.secondaryCategory}` : ''}
 ${details.secondarySubcategoryOne ? `• Secondary Subcategory 1: ${details.secondarySubcategoryOne}` : ''}
 ${details.secondarySubcategoryTwo ? `• Secondary Subcategory 2: ${details.secondarySubcategoryTwo}` : ''}` : `No detailed info found for app ${appId}.`,
+              },
+            ],
+          };
+        }
+
+        case 'get_app_store_version_localizations': {
+          const { versionId, locale } = args as { versionId: string; locale?: string };
+          const locs = (await appStoreClient.getAppStoreVersionLocalizations(versionId))
+            .filter((loc) => !locale || loc.locale === locale);
+          const field = (label: string, value?: string) =>
+            `### ${label}\n${value && value.length ? value : '(empty)'}`;
+
+          return {
+            content: [
+              {
+                type: 'text',
+                text: locs.length === 0
+                  ? `No localizations found for version ${versionId}${locale ? ` and locale ${locale}` : ''}.`
+                  : locs
+                      .map((loc) =>
+                        [
+                          `## ${loc.locale} (localization ID: ${loc.id})`,
+                          field('Promotional text', loc.promotionalText),
+                          field('Description', loc.description),
+                          field('Keywords', loc.keywords),
+                          field('What\'s new', loc.whatsNew),
+                          field('Support URL', loc.supportUrl),
+                          field('Marketing URL', loc.marketingUrl),
+                        ].join('\n\n')
+                      )
+                      .join('\n\n---\n\n'),
+              },
+            ],
+          };
+        }
+
+        case 'get_app_info_localizations': {
+          const { appId } = args as { appId: string };
+          const infos = await appStoreClient.getAppInfoLocalizations(appId);
+
+          return {
+            content: [
+              {
+                type: 'text',
+                text: infos.length === 0
+                  ? `No app info found for app ${appId}.`
+                  : infos
+                      .map((info) =>
+                        `# App info ${info.appInfoId} (state: ${info.state || 'N/A'})\n\n` +
+                        info.localizations
+                          .map(
+                            (loc) =>
+                              `## ${loc.locale} (localization ID: ${loc.id})\n` +
+                              `• Name: ${loc.name || '(empty)'}\n` +
+                              `• Subtitle: ${loc.subtitle || '(empty)'}\n` +
+                              `• Privacy policy URL: ${loc.privacyPolicyUrl || '(empty)'}\n` +
+                              `• Privacy choices URL: ${loc.privacyChoicesUrl || '(empty)'}` +
+                              (loc.privacyPolicyText ? `\n• Privacy policy text: ${loc.privacyPolicyText}` : '')
+                          )
+                          .join('\n\n')
+                      )
+                      .join('\n\n---\n\n'),
+              },
+            ],
+          };
+        }
+
+        case 'list_screenshots': {
+          const { versionId, locale } = args as { versionId: string; locale?: string };
+          const sets = await appStoreClient.listScreenshots(versionId, locale);
+
+          return {
+            content: [
+              {
+                type: 'text',
+                text: sets.length === 0
+                  ? `No screenshot sets found for version ${versionId}${locale ? ` and locale ${locale}` : ''}.`
+                  : sets
+                      .map(
+                        (set) =>
+                          `## ${set.locale} - ${set.displayType} (${set.screenshots.length} screenshots)\n` +
+                          set.screenshots
+                            .map(
+                              (shot, i) =>
+                                `${i + 1}. ${shot.fileName || shot.id} ${shot.width ?? '?'}x${shot.height ?? '?'} [${shot.state || 'N/A'}]\n   ${shot.url || '(no URL yet)'}`
+                            )
+                            .join('\n')
+                      )
+                      .join('\n\n'),
               },
             ],
           };

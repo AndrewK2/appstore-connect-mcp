@@ -17,10 +17,47 @@ export interface AppInfo {
   id: string;
   name: string;
   bundleId: string;
-  appStoreId?: string;
-  status: string;
-  version?: string;
-  platform?: string;
+  sku?: string;
+  primaryLocale?: string;
+  contentRightsDeclaration?: string;
+}
+
+export interface AppStoreVersionLocalization {
+  id: string;
+  locale: string;
+  description?: string;
+  keywords?: string;
+  promotionalText?: string;
+  whatsNew?: string;
+  supportUrl?: string;
+  marketingUrl?: string;
+}
+
+export interface AppInfoLocalizations {
+  appInfoId: string;
+  state?: string;
+  localizations: {
+    id: string;
+    locale: string;
+    name?: string;
+    subtitle?: string;
+    privacyPolicyUrl?: string;
+    privacyChoicesUrl?: string;
+    privacyPolicyText?: string;
+  }[];
+}
+
+export interface ScreenshotSet {
+  locale: string;
+  displayType: string;
+  screenshots: {
+    id: string;
+    fileName?: string;
+    width?: number;
+    height?: number;
+    state?: string;
+    url?: string;
+  }[];
 }
 
 export interface SalesData {
@@ -147,9 +184,8 @@ export class AppStoreConnectClient {
         id: app.id,
         name: app.attributes.name,
         bundleId: app.attributes.bundleId,
-        appStoreId: app.attributes.sku,
-        status: app.attributes.appStoreState,
-        platform: app.attributes.primaryLocale,
+        sku: app.attributes.sku,
+        primaryLocale: app.attributes.primaryLocale,
       })) || [];
     } catch (error: any) {
       console.error('Error listing apps:', error);
@@ -171,10 +207,9 @@ export class AppStoreConnectClient {
         id: app.id,
         name: app.attributes.name,
         bundleId: app.attributes.bundleId,
-        appStoreId: app.attributes.sku,
-        status: app.attributes.appStoreState,
-        version: app.attributes.contentRightsDeclaration,
-        platform: app.attributes.primaryLocale,
+        sku: app.attributes.sku,
+        primaryLocale: app.attributes.primaryLocale,
+        contentRightsDeclaration: app.attributes.contentRightsDeclaration,
       };
     } catch (error: any) {
       console.error('Error getting app info:', error);
@@ -652,14 +687,17 @@ export class AppStoreConnectClient {
    */
   async getAppInfoDetails(appId: string): Promise<any> {
     try {
-      const data = await this.makeRequest(`/v1/apps/${appId}/appInfos`);
+      // Relationship ids are only filled in for relationships named in include.
+      const data = await this.makeRequest(
+        `/v1/apps/${appId}/appInfos?include=primaryCategory,primarySubcategoryOne,primarySubcategoryTwo,secondaryCategory,secondarySubcategoryOne,secondarySubcategoryTwo`
+      );
       
       if (!data.data?.[0]) return null;
 
       const appInfo = data.data[0];
       return {
         id: appInfo.id,
-        appStoreState: appInfo.attributes?.appStoreState,
+        appStoreState: appInfo.attributes?.state ?? appInfo.attributes?.appStoreState,
         appStoreAgeRating: appInfo.attributes?.appStoreAgeRating,
         brazilAgeRating: appInfo.attributes?.brazilAgeRating,
         kidsAgeBand: appInfo.attributes?.kidsAgeBand,
@@ -673,6 +711,108 @@ export class AppStoreConnectClient {
     } catch (error: any) {
       console.error('Error getting app info details:', error);
       throw new Error(`Failed to get app info details: ${error.message}`);
+    }
+  }
+  /**
+   * Store texts of an app store version, one entry per language
+   */
+  async getAppStoreVersionLocalizations(versionId: string): Promise<AppStoreVersionLocalization[]> {
+    try {
+      const data = await this.makeRequest(
+        `/v1/appStoreVersions/${versionId}/appStoreVersionLocalizations?limit=200`
+      );
+      return (data.data || []).map((loc: any) => ({
+        id: loc.id,
+        locale: loc.attributes.locale,
+        description: loc.attributes.description ?? undefined,
+        keywords: loc.attributes.keywords ?? undefined,
+        promotionalText: loc.attributes.promotionalText ?? undefined,
+        whatsNew: loc.attributes.whatsNew ?? undefined,
+        supportUrl: loc.attributes.supportUrl ?? undefined,
+        marketingUrl: loc.attributes.marketingUrl ?? undefined,
+      }));
+    } catch (error: any) {
+      console.error('Error getting app store version localizations:', error);
+      throw new Error(`Failed to get app store version localizations: ${error.message}`);
+    }
+  }
+
+  /**
+   * App name, subtitle and privacy texts per language, for every app info record
+   * (the live one and, while a version is being prepared, the editable one)
+   */
+  async getAppInfoLocalizations(appId: string): Promise<AppInfoLocalizations[]> {
+    try {
+      const infos = await this.makeRequest(`/v1/apps/${appId}/appInfos`);
+      const result: AppInfoLocalizations[] = [];
+      for (const info of infos.data || []) {
+        const locs = await this.makeRequest(`/v1/appInfos/${info.id}/appInfoLocalizations?limit=200`);
+        result.push({
+          appInfoId: info.id,
+          state: info.attributes?.state ?? info.attributes?.appStoreState,
+          localizations: (locs.data || []).map((loc: any) => ({
+            id: loc.id,
+            locale: loc.attributes.locale,
+            name: loc.attributes.name ?? undefined,
+            subtitle: loc.attributes.subtitle ?? undefined,
+            privacyPolicyUrl: loc.attributes.privacyPolicyUrl ?? undefined,
+            privacyChoicesUrl: loc.attributes.privacyChoicesUrl ?? undefined,
+            privacyPolicyText: loc.attributes.privacyPolicyText ?? undefined,
+          })),
+        });
+      }
+      return result;
+    } catch (error: any) {
+      console.error('Error getting app info localizations:', error);
+      throw new Error(`Failed to get app info localizations: ${error.message}`);
+    }
+  }
+
+  /**
+   * Screenshot sets of an app store version, per language and display type, in display order
+   */
+  async listScreenshots(versionId: string, locale?: string): Promise<ScreenshotSet[]> {
+    try {
+      const locs = await this.getAppStoreVersionLocalizations(versionId);
+      const result: ScreenshotSet[] = [];
+      for (const loc of locs) {
+        if (locale && loc.locale !== locale) continue;
+        const data = await this.makeRequest(
+          `/v1/appStoreVersionLocalizations/${loc.id}/appScreenshotSets?include=appScreenshots&limit=50&limit[appScreenshots]=50`
+        );
+        const screenshots = new Map<string, any>();
+        for (const item of data.included || []) {
+          if (item.type === 'appScreenshots') screenshots.set(item.id, item);
+        }
+        for (const set of data.data || []) {
+          const order: string[] = (set.relationships?.appScreenshots?.data || []).map((r: any) => r.id);
+          result.push({
+            locale: loc.locale,
+            displayType: set.attributes?.screenshotDisplayType,
+            screenshots: order.map((id) => {
+              const shot = screenshots.get(id);
+              const asset = shot?.attributes?.imageAsset;
+              return {
+                id,
+                fileName: shot?.attributes?.fileName,
+                width: asset?.width,
+                height: asset?.height,
+                state: shot?.attributes?.assetDeliveryState?.state,
+                url: asset?.templateUrl
+                  ? asset.templateUrl
+                      .replace('{w}', String(asset.width))
+                      .replace('{h}', String(asset.height))
+                      .replace('{f}', 'png')
+                  : undefined,
+              };
+            }),
+          });
+        }
+      }
+      return result;
+    } catch (error: any) {
+      console.error('Error listing screenshots:', error);
+      throw new Error(`Failed to list screenshots: ${error.message}`);
     }
   }
 }
