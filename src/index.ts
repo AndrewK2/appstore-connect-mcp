@@ -573,6 +573,7 @@ ${builds
 • Version: ${version.versionString}
 • Platform: ${version.platform}
 • State: ${version.appStoreState}
+• Version State: ${version.appVersionState ?? 'n/a'}
 • Release Type: ${version.releaseType || 'MANUAL'}
 • Version ID: ${version.id}
 ${version.earliestReleaseDate ? `• Scheduled Release: ${version.earliestReleaseDate}` : ''}
@@ -610,6 +611,7 @@ ${versions
       `${index + 1}. Version ${version.versionString}
    • Platform: ${version.platform}
    • State: ${version.appStoreState}
+   • Version State: ${version.appVersionState ?? 'n/a'}
    • Release Type: ${version.releaseType || 'MANUAL'}
    • Version ID: ${version.id}
    ${version.earliestReleaseDate ? `• Scheduled: ${new Date(version.earliestReleaseDate).toLocaleDateString()}` : ''}

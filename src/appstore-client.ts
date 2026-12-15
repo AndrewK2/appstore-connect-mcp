@@ -73,6 +73,7 @@ export interface AppStoreVersion {
   versionString: string;
   platform: string;
   appStoreState: string;
+  appVersionState?: string;
   releaseType?: string;
   earliestReleaseDate?: string;
   copyright?: string;
@@ -318,6 +319,7 @@ export class AppStoreConnectClient {
         versionString: version.attributes.versionString,
         platform: version.attributes.platform,
         appStoreState: version.attributes.appStoreState,
+        appVersionState: version.attributes.appVersionState,
         releaseType: version.attributes.releaseType,
         earliestReleaseDate: version.attributes.earliestReleaseDate,
         copyright: version.attributes.copyright,
@@ -579,6 +581,7 @@ export class AppStoreConnectClient {
         versionString: version.attributes.versionString,
         platform: version.attributes.platform,
         appStoreState: version.attributes.appStoreState,
+        appVersionState: version.attributes.appVersionState,
         releaseType: version.attributes.releaseType,
         earliestReleaseDate: version.attributes.earliestReleaseDate,
         copyright: version.attributes.copyright,
