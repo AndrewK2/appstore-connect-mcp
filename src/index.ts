@@ -675,6 +675,7 @@ ${versions
    • Version State: ${version.appVersionState ?? 'n/a'}
    • Release Type: ${version.releaseType || 'MANUAL'}
    • Version ID: ${version.id}
+   • Build: ${version.build ? `${version.build.version ?? '?'} [${version.build.processingState ?? '?'}]${version.build.uploadedDate ? `, uploaded ${version.build.uploadedDate}` : ''} (ID: ${version.build.id})` : 'none selected'}
    ${version.earliestReleaseDate ? `• Scheduled: ${new Date(version.earliestReleaseDate).toLocaleDateString()}` : ''}
    ${version.copyright ? `• Copyright: ${version.copyright}` : ''}
    • Created: ${new Date(version.createdDate).toLocaleDateString()}`

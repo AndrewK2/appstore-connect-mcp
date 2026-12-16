@@ -101,6 +101,8 @@ export interface AppStoreVersion {
   earliestReleaseDate?: string;
   copyright?: string;
   createdDate: string;
+  /** The build attached to the version for review; null when none is selected. */
+  build?: { id: string; version: string; processingState?: string; uploadedDate?: string } | null;
 }
 
 export class AppStoreConnectClient {
@@ -334,10 +336,17 @@ export class AppStoreConnectClient {
    */
   async listAppStoreVersions(appId: string): Promise<AppStoreVersion[]> {
     try {
-      const endpoint = `/v1/apps/${appId}/appStoreVersions`;
+      const endpoint = `/v1/apps/${appId}/appStoreVersions?include=build`;
       const response = await this.makeRequest(endpoint);
-      
-      return response.data?.map((version: any) => ({
+      const builds = new Map<string, any>();
+      for (const item of response.included || []) {
+        if (item.type === 'builds') builds.set(item.id, item);
+      }
+
+      return response.data?.map((version: any) => {
+        const buildRef = version.relationships?.build?.data;
+        const build = buildRef ? builds.get(buildRef.id) : undefined;
+        return {
         id: version.id,
         versionString: version.attributes.versionString,
         platform: version.attributes.platform,
@@ -347,7 +356,16 @@ export class AppStoreConnectClient {
         earliestReleaseDate: version.attributes.earliestReleaseDate,
         copyright: version.attributes.copyright,
         createdDate: version.attributes.createdDate,
-      })) || [];
+        build: buildRef
+          ? {
+              id: buildRef.id,
+              version: build?.attributes?.version,
+              processingState: build?.attributes?.processingState,
+              uploadedDate: build?.attributes?.uploadedDate,
+            }
+          : null,
+      };
+      }) || [];
     } catch (error: any) {
       console.error('Error listing app store versions:', error);
       throw new Error(`Failed to fetch app store versions from Apple Store Connect: ${error.message}`);
