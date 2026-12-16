@@ -395,6 +395,48 @@ function createMcpServer(): Server {
           },
         },
         {
+          name: 'update_app_info_localization',
+          description: 'Update the app name, subtitle or privacy policy URL/text of one language (only the fields given change). Edits the app info record being prepared with a new version unless appInfoId names another; the live record can\'t be edited',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              appId: {
+                type: 'string',
+                description: 'The ID of the app',
+              },
+              locale: {
+                type: 'string',
+                description: 'The locale code (e.g. "en-US", "uk")',
+              },
+              appInfoId: {
+                type: 'string',
+                description: 'The app info record to edit (from get_app_info_localizations); the editable one when omitted',
+              },
+              name: {
+                type: 'string',
+                description: 'App name (30 chars max)',
+              },
+              subtitle: {
+                type: 'string',
+                description: 'Subtitle shown under the name (30 chars max)',
+              },
+              privacyPolicyUrl: {
+                type: 'string',
+                description: 'Privacy policy URL',
+              },
+              privacyChoicesUrl: {
+                type: 'string',
+                description: 'Privacy choices URL',
+              },
+              privacyPolicyText: {
+                type: 'string',
+                description: 'Privacy policy text (tvOS only)',
+              },
+            },
+            required: ['appId', 'locale'],
+          },
+        },
+        {
           name: 'list_screenshots',
           description: 'List the screenshot sets of an app store version per language and display type, with each screenshot\'s file name, size, state and image URL, in display order',
           inputSchema: {
@@ -941,6 +983,37 @@ ${details.secondarySubcategoryTwo ? `• Secondary Subcategory 2: ${details.seco
                           .join('\n\n')
                       )
                       .join('\n\n---\n\n'),
+              },
+            ],
+          };
+        }
+
+        case 'update_app_info_localization': {
+          const params = args as {
+            appId: string;
+            locale: string;
+            appInfoId?: string;
+            name?: string;
+            subtitle?: string;
+            privacyPolicyUrl?: string;
+            privacyChoicesUrl?: string;
+            privacyPolicyText?: string;
+          };
+          const { appInfoId, state, localization: loc } = await appStoreClient.updateAppInfoLocalization(params);
+
+          return {
+            content: [
+              {
+                type: 'text',
+                text:
+                  `✅ App Info Localization Updated:\n` +
+                  `• App info: ${appInfoId} (state: ${state || 'N/A'})\n` +
+                  `• Locale: ${loc.locale} (localization ID: ${loc.id})\n` +
+                  `• Name: ${loc.name || '(empty)'}\n` +
+                  `• Subtitle: ${loc.subtitle || '(empty)'}\n` +
+                  `• Privacy policy URL: ${loc.privacyPolicyUrl || '(empty)'}\n` +
+                  `• Privacy choices URL: ${loc.privacyChoicesUrl || '(empty)'}` +
+                  (loc.privacyPolicyText ? `\n• Privacy policy text: ${loc.privacyPolicyText}` : ''),
               },
             ],
           };

@@ -772,6 +772,87 @@ export class AppStoreConnectClient {
   }
 
   /**
+   * Update the app name, subtitle or privacy texts of one language. Only the fields given are sent.
+   * Without appInfoId it edits the app info record that is not live (the one a version is being
+   * prepared with): the live record can't be edited.
+   */
+  async updateAppInfoLocalization(params: {
+    appId: string;
+    locale: string;
+    appInfoId?: string;
+    name?: string;
+    subtitle?: string;
+    privacyPolicyUrl?: string;
+    privacyChoicesUrl?: string;
+    privacyPolicyText?: string;
+  }): Promise<{ appInfoId: string; state?: string; localization: AppInfoLocalizations['localizations'][number] }> {
+    try {
+      const { appId, locale, appInfoId, ...fields } = params;
+      const attributes = Object.fromEntries(
+        Object.entries(fields).filter(([, value]) => value !== undefined)
+      );
+      if (Object.keys(attributes).length === 0) {
+        throw new Error('Nothing to update: give at least one of name, subtitle, privacyPolicyUrl, privacyChoicesUrl, privacyPolicyText');
+      }
+
+      const infos = await this.getAppInfoLocalizations(appId);
+      const liveStates = ['READY_FOR_DISTRIBUTION', 'READY_FOR_SALE', 'REPLACED_WITH_NEW_INFO'];
+      let info: AppInfoLocalizations | undefined;
+      if (appInfoId) {
+        info = infos.find((i) => i.appInfoId === appInfoId);
+        if (!info) {
+          throw new Error(`App info ${appInfoId} not found for app ${appId}`);
+        }
+      } else {
+        const editable = infos.filter((i) => !liveStates.includes(i.state || ''));
+        if (editable.length !== 1) {
+          throw new Error(
+            editable.length === 0
+              ? 'No editable app info: create a new app store version first'
+              : `Several editable app infos (${editable.map((i) => i.appInfoId).join(', ')}): pass appInfoId`
+          );
+        }
+        info = editable[0];
+      }
+
+      const existing = info.localizations.find((loc) => loc.locale === locale);
+      const response = existing
+        ? await this.makeRequest(`/v1/appInfoLocalizations/${existing.id}`, {
+            method: 'PATCH',
+            body: { data: { type: 'appInfoLocalizations', id: existing.id, attributes } },
+          })
+        : await this.makeRequest('/v1/appInfoLocalizations', {
+            method: 'POST',
+            body: {
+              data: {
+                type: 'appInfoLocalizations',
+                attributes: { locale, ...attributes },
+                relationships: { appInfo: { data: { type: 'appInfos', id: info.appInfoId } } },
+              },
+            },
+          });
+
+      const loc = response.data;
+      return {
+        appInfoId: info.appInfoId,
+        state: info.state,
+        localization: {
+          id: loc.id,
+          locale: loc.attributes.locale,
+          name: loc.attributes.name ?? undefined,
+          subtitle: loc.attributes.subtitle ?? undefined,
+          privacyPolicyUrl: loc.attributes.privacyPolicyUrl ?? undefined,
+          privacyChoicesUrl: loc.attributes.privacyChoicesUrl ?? undefined,
+          privacyPolicyText: loc.attributes.privacyPolicyText ?? undefined,
+        },
+      };
+    } catch (error: any) {
+      console.error('Error updating app info localization:', error);
+      throw new Error(`Failed to update app info localization: ${error.message}`);
+    }
+  }
+
+  /**
    * Screenshot sets of an app store version, per language and display type, in display order
    */
   async listScreenshots(versionId: string, locale?: string): Promise<ScreenshotSet[]> {
