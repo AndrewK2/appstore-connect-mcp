@@ -1230,4 +1230,176 @@ export class AppStoreConnectClient {
     }
     return list;
   }
+
+  /** GET that answers null for a 404 (a related record that was never created). */
+  private async getOrNull(endpoint: string): Promise<any | null> {
+    try {
+      return await this.makeRequest(endpoint);
+    } catch (error: any) {
+      if (/App Store API error: 404/.test(error.message)) return null;
+      throw error;
+    }
+  }
+
+  /**
+   * App Review information of an app store version: contact, sign-in (demo account), notes and attachments.
+   * The demo account password is never returned, only whether one is set.
+   */
+  async getAppReviewDetail(versionId: string): Promise<any | null> {
+    const data = await this.getOrNull(
+      `/v1/appStoreVersions/${versionId}/appStoreReviewDetail?include=appStoreReviewAttachments`
+    );
+    if (!data?.data) return null;
+    const a = data.data.attributes || {};
+    return {
+      id: data.data.id,
+      contactFirstName: a.contactFirstName ?? undefined,
+      contactLastName: a.contactLastName ?? undefined,
+      contactPhone: a.contactPhone ?? undefined,
+      contactEmail: a.contactEmail ?? undefined,
+      demoAccountRequired: a.demoAccountRequired ?? undefined,
+      demoAccountName: a.demoAccountName ?? undefined,
+      demoAccountPasswordSet: !!a.demoAccountPassword,
+      notes: a.notes ?? undefined,
+      attachments: (data.included || [])
+        .filter((i: any) => i.type === 'appStoreReviewAttachments')
+        .map((i: any) => ({
+          fileName: i.attributes?.fileName,
+          fileSize: i.attributes?.fileSize,
+          state: i.attributes?.assetDeliveryState?.state,
+        })),
+    };
+  }
+
+  /**
+   * One build in full: processing, export compliance (encryption), TestFlight states and the
+   * app store version it is attached to. Each part is read on its own, so one failing doesn't hide the rest.
+   */
+  async getBuildDetails(buildId: string): Promise<any> {
+    const problems: string[] = [];
+    const tryRequest = async (endpoint: string, what: string) => {
+      try {
+        return await this.getOrNull(endpoint);
+      } catch (error: any) {
+        problems.push(`Couldn't read ${what}: ${error.message}`);
+        return null;
+      }
+    };
+
+    const data = await this.makeRequest(`/v1/builds/${buildId}?include=preReleaseVersion,buildBetaDetail`);
+    const a = data.data?.attributes || {};
+    const included = (type: string) => (data.included || []).find((i: any) => i.type === type)?.attributes;
+    const preRelease = included('preReleaseVersions');
+    const beta = included('buildBetaDetails');
+
+    const encryption = (await tryRequest(`/v1/builds/${buildId}/appEncryptionDeclaration`, 'encryption declaration'))
+      ?.data?.attributes;
+    const version = (await tryRequest(`/v1/builds/${buildId}/appStoreVersion`, 'app store version'))?.data;
+
+    return {
+      id: buildId,
+      version: preRelease?.version,
+      platform: preRelease?.platform,
+      buildNumber: a.version,
+      processingState: a.processingState,
+      uploadedDate: a.uploadedDate,
+      expirationDate: a.expirationDate,
+      expired: a.expired,
+      minOsVersion: a.minOsVersion ?? undefined,
+      buildAudienceType: a.buildAudienceType ?? undefined,
+      usesNonExemptEncryption: a.usesNonExemptEncryption ?? undefined,
+      encryptionDeclaration: encryption
+        ? {
+            state: encryption.appEncryptionDeclarationState,
+            usesEncryption: encryption.usesEncryption,
+            exempt: encryption.exempt,
+            containsProprietaryCryptography: encryption.containsProprietaryCryptography,
+            containsThirdPartyCryptography: encryption.containsThirdPartyCryptography,
+            availableOnFrenchStore: encryption.availableOnFrenchStore,
+          }
+        : undefined,
+      testFlight: beta
+        ? { internalState: beta.internalBuildState, externalState: beta.externalBuildState }
+        : undefined,
+      attachedToVersion: version
+        ? { id: version.id, versionString: version.attributes?.versionString, state: version.attributes?.appStoreState }
+        : undefined,
+      problems,
+    };
+  }
+
+  /** The age rating questionnaire answers of each app info record (live and editable). */
+  async getAgeRatingDeclarations(appId: string): Promise<any[]> {
+    const infos = await this.makeRequest(`/v1/apps/${appId}/appInfos`);
+    const result: any[] = [];
+    for (const info of infos.data || []) {
+      const decl = await this.getOrNull(`/v1/appInfos/${info.id}/ageRatingDeclaration`);
+      result.push({
+        appInfoId: info.id,
+        state: info.attributes?.state ?? info.attributes?.appStoreState,
+        appStoreAgeRating: info.attributes?.appStoreAgeRating,
+        answers: decl?.data?.attributes ?? null,
+      });
+    }
+    return result;
+  }
+
+  /** Review submissions of an app, newest first, with what each one holds and its state. */
+  async getReviewSubmissions(appId: string, limit = 10): Promise<any[]> {
+    const data = await this.makeRequest(
+      `/v1/reviewSubmissions?filter[app]=${encodeURIComponent(appId)}&limit=200`
+    );
+    const submissions = (data.data || [])
+      .sort((x: any, y: any) =>
+        String(y.attributes?.submittedDate ?? '9999').localeCompare(String(x.attributes?.submittedDate ?? '9999'))
+      )
+      .slice(0, Math.max(1, Math.floor(limit) || 10));
+
+    const result: any[] = [];
+    for (const sub of submissions) {
+      let items: any[] = [];
+      let problem: string | undefined;
+      try {
+        const itemsData = await this.makeRequest(
+          `/v1/reviewSubmissions/${sub.id}/items?include=appStoreVersion,appCustomProductPageVersion,appStoreVersionExperiment,appEvent&limit=50`
+        );
+        const included = new Map<string, any>();
+        for (const i of itemsData.included || []) included.set(`${i.type}:${i.id}`, i);
+        items = (itemsData.data || []).map((item: any) => {
+          const rel = Object.entries(item.relationships || {}).find(([, r]: any) => r?.data)?.[1] as any;
+          const target = rel ? included.get(`${rel.data.type}:${rel.data.id}`) : undefined;
+          if (!rel) {
+            // In-app purchase and subscription items carry no relationship in the public API; their id
+            // is base64url of "<submission id>|<item type code>|<target id>", so show the target id.
+            const [, typeCode, targetId] = Buffer.from(item.id, 'base64url').toString('utf8').split('|');
+            return {
+              state: item.attributes?.state,
+              type: `other item (type ${typeCode ?? '?'} not exposed by the API)`,
+              label: targetId,
+            };
+          }
+          return {
+            state: item.attributes?.state,
+            type: rel?.data?.type,
+            label:
+              target?.attributes?.versionString ??
+              target?.attributes?.referenceName ??
+              target?.attributes?.name ??
+              rel?.data?.id,
+          };
+        });
+      } catch (error: any) {
+        problem = `Couldn't read items: ${error.message}`;
+      }
+      result.push({
+        id: sub.id,
+        platform: sub.attributes?.platform,
+        state: sub.attributes?.state,
+        submittedDate: sub.attributes?.submittedDate ?? undefined,
+        items,
+        problem,
+      });
+    }
+    return result;
+  }
 }

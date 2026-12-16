@@ -513,6 +513,66 @@ function createMcpServer(): Server {
             required: ['versionId', 'locale', 'displayType'],
           },
         },
+        {
+          name: 'get_app_review_detail',
+          description: 'Get the App Review information of an app store version: contact, sign-in (demo account; the password is never shown, only whether one is set), notes for the reviewer and attachments',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              versionId: {
+                type: 'string',
+                description: 'The ID of the app store version (from list_app_store_versions)',
+              },
+            },
+            required: ['versionId'],
+          },
+        },
+        {
+          name: 'get_build_details',
+          description: 'Get one build in full: processing state, minimum OS, export compliance (usesNonExemptEncryption and the encryption declaration), TestFlight states, and the app store version it is attached to',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              buildId: {
+                type: 'string',
+                description: 'The build ID (from get_builds or list_app_store_versions)',
+              },
+            },
+            required: ['buildId'],
+          },
+        },
+        {
+          name: 'get_age_rating_declaration',
+          description: 'Get the age rating questionnaire answers for each app info record (live and editable), with the resulting App Store age rating',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              appId: {
+                type: 'string',
+                description: 'The ID of the app',
+              },
+            },
+            required: ['appId'],
+          },
+        },
+        {
+          name: 'get_review_submissions',
+          description: 'List an app\'s review submissions, newest first, with each one\'s state and the items it holds (app store versions, custom product pages, experiments, events) and their states',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              appId: {
+                type: 'string',
+                description: 'The ID of the app',
+              },
+              limit: {
+                type: 'number',
+                description: 'How many submissions to show (default 10)',
+              },
+            },
+            required: ['appId'],
+          },
+        },
       ],
     };
   });
@@ -1185,6 +1245,92 @@ ${details.secondarySubcategoryTwo ? `• Secondary Subcategory 2: ${details.seco
               },
             ],
           };
+        }
+
+        case 'get_app_review_detail': {
+          const { versionId } = args as { versionId: string };
+          const d = await appStoreClient.getAppReviewDetail(versionId);
+          const text = !d
+            ? `No App Review information has been entered for version ${versionId}.`
+            : `🧾 App Review information (version ${versionId}):\n` +
+              `• Contact: ${[d.contactFirstName, d.contactLastName].filter(Boolean).join(' ') || '(empty)'}\n` +
+              `• Phone: ${d.contactPhone || '(empty)'}\n` +
+              `• Email: ${d.contactEmail || '(empty)'}\n` +
+              `• Sign-in required: ${d.demoAccountRequired === undefined ? 'N/A' : d.demoAccountRequired ? 'yes' : 'no'}` +
+              (d.demoAccountRequired
+                ? `\n• Demo account: ${d.demoAccountName || '(empty)'} (password ${d.demoAccountPasswordSet ? 'set' : 'NOT set'})`
+                : '') +
+              `\n• Attachments: ${
+                d.attachments.length
+                  ? d.attachments.map((x: any) => `${x.fileName} [${x.state || 'N/A'}]`).join(', ')
+                  : 'none'
+              }\n\n### Notes\n${d.notes || '(empty)'}`;
+          return { content: [{ type: 'text', text }] };
+        }
+
+        case 'get_build_details': {
+          const { buildId } = args as { buildId: string };
+          const b = await appStoreClient.getBuildDetails(buildId);
+          const yn = (v: any) => (v === undefined || v === null ? 'N/A' : v ? 'yes' : 'no');
+          const e = b.encryptionDeclaration;
+          const text =
+            `🔨 Build ${b.version ?? '?'} (${b.buildNumber}) - ${b.platform ?? ''}\n` +
+            `• Build ID: ${b.id}\n` +
+            `• Processing: ${b.processingState}${b.expired ? ' (EXPIRED)' : ''}\n` +
+            `• Uploaded: ${b.uploadedDate}, TestFlight expires ${b.expirationDate}\n` +
+            `• Minimum OS: ${b.minOsVersion ?? 'N/A'}\n` +
+            `• Audience: ${b.buildAudienceType ?? 'N/A'}\n` +
+            `• Uses non-exempt encryption: ${yn(b.usesNonExemptEncryption)}` +
+            (b.usesNonExemptEncryption === undefined ? ' (export compliance not answered yet)' : '') +
+            `\n• Encryption declaration: ${
+              e
+                ? `${e.state} (uses encryption: ${yn(e.usesEncryption)}, exempt: ${yn(e.exempt)}, proprietary: ${yn(e.containsProprietaryCryptography)}, third-party: ${yn(e.containsThirdPartyCryptography)}, French store: ${yn(e.availableOnFrenchStore)})`
+                : 'none'
+            }\n` +
+            `• TestFlight: ${b.testFlight ? `internal ${b.testFlight.internalState}, external ${b.testFlight.externalState}` : 'N/A'}\n` +
+            `• Attached to: ${
+              b.attachedToVersion
+                ? `version ${b.attachedToVersion.versionString} (${b.attachedToVersion.state}, ID ${b.attachedToVersion.id})`
+                : 'no app store version'
+            }` +
+            (b.problems.length ? `\n\n⚠️ ${b.problems.join('\n⚠️ ')}` : '');
+          return { content: [{ type: 'text', text }] };
+        }
+
+        case 'get_age_rating_declaration': {
+          const { appId } = args as { appId: string };
+          const decls = await appStoreClient.getAgeRatingDeclarations(appId);
+          const text = decls
+            .map(
+              (d) =>
+                `# App info ${d.appInfoId} (state: ${d.state || 'N/A'}, rating: ${d.appStoreAgeRating || 'N/A'})\n` +
+                (d.answers
+                  ? Object.entries(d.answers)
+                      .filter(([, v]) => v !== null && v !== undefined)
+                      .map(([k, v]) => `• ${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`)
+                      .join('\n')
+                  : '(no age rating declaration)')
+            )
+            .join('\n\n');
+          return { content: [{ type: 'text', text: text || 'No app info records found.' }] };
+        }
+
+        case 'get_review_submissions': {
+          const { appId, limit } = args as { appId: string; limit?: number };
+          const subs = await appStoreClient.getReviewSubmissions(appId, limit);
+          const text = subs.length === 0
+            ? 'No review submissions found.'
+            : subs
+                .map(
+                  (s, i) =>
+                    `${i + 1}. ${s.state} - ${s.platform ?? ''}, submitted ${s.submittedDate ?? '(not submitted)'} (ID: ${s.id})\n` +
+                    (s.items.length
+                      ? s.items.map((it: any) => `   - ${it.type ?? 'item'} ${it.label ?? ''} [${it.state}]`).join('\n')
+                      : '   (no items)') +
+                    (s.problem ? `\n   ⚠️ ${s.problem}` : '')
+                )
+                .join('\n\n');
+          return { content: [{ type: 'text', text }] };
         }
 
         default:
