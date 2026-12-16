@@ -335,6 +335,25 @@ function createMcpServer(): Server {
           },
         },
         {
+          name: 'get_subscriptions',
+          description: "Get an app's auto-renewable subscriptions by subscription group, with what review needs for each: state, period, localizations, review screenshot, prices per territory and availability. get_in_app_purchases doesn't list subscriptions.",
+          inputSchema: {
+            type: 'object',
+            properties: {
+              appId: {
+                type: 'string',
+                description: 'The ID of the app',
+              },
+              territories: {
+                type: 'array',
+                items: { type: 'string' },
+                description: 'Territory codes to list prices for (e.g. ["USA", "UKR"]); all when omitted',
+              },
+            },
+            required: ['appId'],
+          },
+        },
+        {
           name: 'get_app_availability',
           description: 'Get app availability information',
           inputSchema: {
@@ -867,6 +886,50 @@ ${purchases.length === 0 ? 'No in-app purchases found.' : purchases
    ${iap.reviewNote ? `• Review Note: ${iap.reviewNote}` : ''}`
   )
   .join('\n\n')}`,
+              },
+            ],
+          };
+        }
+
+        case 'get_subscriptions': {
+          const { appId, territories } = args as { appId: string; territories?: string[] };
+          const groups = await appStoreClient.getSubscriptions(appId);
+          const wanted = territories?.length ? new Set(territories.map((t) => t.toUpperCase())) : null;
+
+          const formatSub = (sub: any) => {
+            const lines = [
+              `### ${sub.name} (${sub.productId})`,
+              `• State: ${sub.state}`,
+              `• Period: ${sub.subscriptionPeriod ?? 'not set'}, level ${sub.groupLevel ?? '?'}, family sharing ${sub.familySharable ? 'on' : 'off'}`,
+              `• Review note: ${sub.reviewNote || '(none)'}`,
+              `• Localizations: ${sub.localizations.length === 0 ? 'none' : ''}`,
+              ...sub.localizations.map((l: any) => `   - ${l.locale} [${l.state ?? '?'}]: ${l.name ?? '(no name)'} - ${l.description ?? '(no description)'}`),
+              `• Review screenshot: ${sub.reviewScreenshot === undefined ? 'unknown' : sub.reviewScreenshot === null ? 'MISSING' : `${sub.reviewScreenshot.fileName} [${sub.reviewScreenshot.state ?? '?'}]${sub.reviewScreenshot.errors?.length ? ' errors: ' + sub.reviewScreenshot.errors.join('; ') : ''}`}`,
+              `• Availability: ${sub.availability === undefined ? 'unknown' : sub.availability === null ? 'NOT SET' : `${sub.availability.territoryCount} territories, new territories ${sub.availability.availableInNewTerritories ? 'on' : 'off'}`}`,
+            ];
+            const prices = wanted ? sub.prices.filter((p: any) => wanted.has(String(p.territory).toUpperCase())) : sub.prices;
+            lines.push(`• Prices: ${sub.prices.length === 0 ? 'NONE SET' : `${sub.prices.length} price entries${wanted ? `, showing ${[...wanted].join(', ')}` : ''}`}`);
+            for (const p of prices) {
+              lines.push(`   - ${p.territory}: ${p.customerPrice ?? '?'} ${p.currency ?? ''} (proceeds ${p.proceeds ?? '?'})${p.startDate ? ` from ${p.startDate}` : ''}`);
+            }
+            for (const problem of sub.problems) lines.push(`⚠️ ${problem}`);
+            return lines.join('\n');
+          };
+
+          return {
+            content: [
+              {
+                type: 'text',
+                text: groups.length === 0
+                  ? `No subscription groups found for app ${appId}.`
+                  : groups
+                      .map(
+                        (g) =>
+                          `## Group: ${g.referenceName} (${g.id})\n` +
+                          `Localizations: ${g.localizations.length === 0 ? 'NONE' : g.localizations.map((l) => `${l.locale} [${l.state ?? '?'}] ${l.name ?? ''}${l.customAppName ? ` / app name "${l.customAppName}"` : ''}`).join('; ')}\n\n` +
+                          (g.subscriptions.length === 0 ? 'No subscriptions in this group.' : g.subscriptions.map(formatSub).join('\n\n'))
+                      )
+                      .join('\n\n'),
               },
             ],
           };

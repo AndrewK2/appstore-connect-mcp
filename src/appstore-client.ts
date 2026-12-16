@@ -47,6 +47,29 @@ export interface AppInfoLocalizations {
   }[];
 }
 
+export interface SubscriptionInfo {
+  id: string;
+  name: string;
+  productId: string;
+  state: string;
+  subscriptionPeriod?: string;
+  groupLevel?: number;
+  familySharable?: boolean;
+  reviewNote?: string;
+  localizations: { locale: string; name?: string; description?: string; state?: string }[];
+  reviewScreenshot?: { fileName?: string; state?: string; errors?: string[] } | null;
+  prices: { territory: string; currency?: string; customerPrice?: string; proceeds?: string; startDate?: string }[];
+  availability?: { availableInNewTerritories?: boolean; territoryCount: number } | null;
+  problems: string[];
+}
+
+export interface SubscriptionGroupInfo {
+  id: string;
+  referenceName: string;
+  localizations: { locale: string; name?: string; customAppName?: string; state?: string }[];
+  subscriptions: SubscriptionInfo[];
+}
+
 export interface ScreenshotSet {
   locale: string;
   displayType: string;
@@ -663,6 +686,115 @@ export class AppStoreConnectClient {
       console.error('Error getting in-app purchases:', error);
       throw new Error(`Failed to get in-app purchases: ${error.message}`);
     }
+  }
+
+  /**
+   * Get the auto-renewable subscriptions of an app, by subscription group: what App Store review
+   * needs for each one (localizations, review screenshot, prices, availability). Subscriptions are
+   * not part of inAppPurchasesV2, so get_in_app_purchases never lists them.
+   */
+  async getSubscriptions(appId: string): Promise<SubscriptionGroupInfo[]> {
+    try {
+      const groups = await this.makeRequest(`/v1/apps/${appId}/subscriptionGroups?limit=50`);
+      const result: SubscriptionGroupInfo[] = [];
+      for (const group of groups.data || []) {
+        const groupLocs = await this.makeRequest(`/v1/subscriptionGroups/${group.id}/subscriptionGroupLocalizations?limit=50`);
+        const subs = await this.makeRequest(`/v1/subscriptionGroups/${group.id}/subscriptions?limit=50`);
+        const subscriptions: SubscriptionInfo[] = [];
+        for (const sub of subs.data || []) {
+          subscriptions.push(await this.getSubscriptionDetails(sub));
+        }
+        result.push({
+          id: group.id,
+          referenceName: group.attributes?.referenceName,
+          localizations: (groupLocs.data || []).map((loc: any) => ({
+            locale: loc.attributes?.locale,
+            name: loc.attributes?.name ?? undefined,
+            customAppName: loc.attributes?.customAppName ?? undefined,
+            state: loc.attributes?.state ?? undefined,
+          })),
+          subscriptions,
+        });
+      }
+      return result;
+    } catch (error: any) {
+      console.error('Error getting subscriptions:', error);
+      throw new Error(`Failed to get subscriptions: ${error.message}`);
+    }
+  }
+
+  private async getSubscriptionDetails(sub: any): Promise<SubscriptionInfo> {
+    const a = sub.attributes || {};
+    const problems: string[] = [];
+    // Each part is read on its own, so one the key may not see doesn't hide the rest.
+    const tryRequest = async (endpoint: string, what: string) => {
+      try {
+        return await this.makeRequest(endpoint);
+      } catch (error: any) {
+        problems.push(`Couldn't read ${what}: ${error.message}`);
+        return null;
+      }
+    };
+
+    const locs = await tryRequest(`/v1/subscriptions/${sub.id}/subscriptionLocalizations?limit=50`, 'localizations');
+    const shot = await tryRequest(`/v1/subscriptions/${sub.id}/appStoreReviewScreenshot`, 'review screenshot');
+    const prices = await tryRequest(
+      `/v1/subscriptions/${sub.id}/prices?include=subscriptionPricePoint,territory&limit=200`,
+      'prices'
+    );
+    // An include is capped at 50 territories, so the count comes from the relationship's paging total.
+    const availability = await tryRequest(
+      `/v1/subscriptions/${sub.id}/subscriptionAvailability?include=availableTerritories&limit[availableTerritories]=50`,
+      'availability'
+    );
+
+    const included = new Map<string, any>();
+    for (const item of prices?.included || []) included.set(`${item.type}:${item.id}`, item);
+
+    const shotData = shot?.data;
+    return {
+      id: sub.id,
+      name: a.name,
+      productId: a.productId,
+      state: a.state,
+      subscriptionPeriod: a.subscriptionPeriod ?? undefined,
+      groupLevel: a.groupLevel ?? undefined,
+      familySharable: a.familySharable ?? undefined,
+      reviewNote: a.reviewNote ?? undefined,
+      localizations: (locs?.data || []).map((loc: any) => ({
+        locale: loc.attributes?.locale,
+        name: loc.attributes?.name ?? undefined,
+        description: loc.attributes?.description ?? undefined,
+        state: loc.attributes?.state ?? undefined,
+      })),
+      reviewScreenshot: shot === null ? undefined : shotData
+        ? {
+            fileName: shotData.attributes?.fileName,
+            state: shotData.attributes?.assetDeliveryState?.state,
+            errors: (shotData.attributes?.assetDeliveryState?.errors || []).map((e: any) => e.description || e.code),
+          }
+        : null,
+      prices: (prices?.data || []).map((price: any) => {
+        const point = included.get(`subscriptionPricePoints:${price.relationships?.subscriptionPricePoint?.data?.id}`);
+        const territory = included.get(`territories:${price.relationships?.territory?.data?.id}`);
+        return {
+          territory: territory?.id ?? price.relationships?.territory?.data?.id,
+          currency: territory?.attributes?.currency,
+          customerPrice: point?.attributes?.customerPrice,
+          proceeds: point?.attributes?.proceeds,
+          startDate: price.attributes?.startDate ?? undefined,
+        };
+      }),
+      availability: availability === null ? undefined : availability?.data
+        ? {
+            availableInNewTerritories: availability.data.attributes?.availableInNewTerritories,
+            territoryCount: availability.data.relationships?.availableTerritories?.meta?.paging?.total
+              ?? availability.data.relationships?.availableTerritories?.data?.length
+              ?? 0,
+          }
+        : null,
+      problems,
+    };
   }
 
   /**
