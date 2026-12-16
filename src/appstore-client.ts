@@ -4,6 +4,9 @@
  */
 
 import jwt from 'jsonwebtoken';
+import { createHash } from 'node:crypto';
+import { readFile, readdir, stat } from 'node:fs/promises';
+import { basename, extname, join } from 'node:path';
 
 export interface AppStoreConfig {
   keyId: string;
@@ -82,6 +85,20 @@ export interface ScreenshotSet {
     url?: string;
   }[];
 }
+
+export interface UploadScreenshotsResult {
+  locale: string;
+  displayType: string;
+  screenshotSetId: string;
+  createdSet: boolean;
+  deleted: string[];
+  uploaded: { id: string; fileName: string; state?: string; errors?: string[] }[];
+  order: string[];
+}
+
+/** Most screenshots a screenshot set can hold. */
+const MAX_SCREENSHOTS_PER_SET = 10;
+const SCREENSHOT_EXTENSIONS = ['.png', '.jpg', '.jpeg'];
 
 export interface SalesData {
   date: string;
@@ -196,7 +213,9 @@ export class AppStoreConnectClient {
       }
     }
 
-    return response.json();
+    // DELETE and relationship PATCH answer 204 with no body.
+    const text = await response.text();
+    return text ? JSON.parse(text) : undefined;
   }
 
   /**
@@ -1048,5 +1067,167 @@ export class AppStoreConnectClient {
       console.error('Error listing screenshots:', error);
       throw new Error(`Failed to list screenshots: ${error.message}`);
     }
+  }
+
+  /**
+   * Upload screenshots into one screenshot set (language + display type) of an app store version.
+   * "replace" deletes the set's current screenshots first; "append" adds after them.
+   * The new screenshots end up in the order the files are given (a folder: by file name).
+   */
+  async uploadScreenshots(params: {
+    versionId: string;
+    locale: string;
+    displayType: string;
+    files?: string[];
+    folder?: string;
+    mode?: 'replace' | 'append';
+    waitSeconds?: number;
+  }): Promise<UploadScreenshotsResult> {
+    const mode = params.mode ?? 'replace';
+    if (mode !== 'replace' && mode !== 'append') {
+      throw new Error(`mode must be "replace" or "append", not "${mode}"`);
+    }
+    const files = await this.resolveScreenshotFiles(params.files, params.folder);
+
+    const loc = (await this.getAppStoreVersionLocalizations(params.versionId)).find(
+      (l) => l.locale === params.locale
+    );
+    if (!loc) {
+      throw new Error(`Version ${params.versionId} has no "${params.locale}" localization`);
+    }
+
+    // Find the set for this display type, or create it
+    const sets = await this.makeRequest(
+      `/v1/appStoreVersionLocalizations/${loc.id}/appScreenshotSets?include=appScreenshots&limit=50&limit[appScreenshots]=50`
+    );
+    let set = (sets.data || []).find((s: any) => s.attributes?.screenshotDisplayType === params.displayType);
+    const existing: string[] = (set?.relationships?.appScreenshots?.data || []).map((r: any) => r.id);
+    const kept = mode === 'append' ? existing : [];
+    if (kept.length + files.length > MAX_SCREENSHOTS_PER_SET) {
+      throw new Error(
+        `A screenshot set holds at most ${MAX_SCREENSHOTS_PER_SET} screenshots: ` +
+          `${kept.length} kept + ${files.length} new is too many`
+      );
+    }
+
+    let createdSet = false;
+    if (!set) {
+      const created = await this.makeRequest('/v1/appScreenshotSets', {
+        method: 'POST',
+        body: {
+          data: {
+            type: 'appScreenshotSets',
+            attributes: { screenshotDisplayType: params.displayType },
+            relationships: {
+              appStoreVersionLocalization: { data: { type: 'appStoreVersionLocalizations', id: loc.id } },
+            },
+          },
+        },
+      });
+      set = created.data;
+      createdSet = true;
+    }
+
+    const deleted: string[] = [];
+    if (mode === 'replace') {
+      for (const id of existing) {
+        await this.makeRequest(`/v1/appScreenshots/${id}`, { method: 'DELETE' });
+        deleted.push(id);
+      }
+    }
+
+    const uploaded: UploadScreenshotsResult['uploaded'] = [];
+    for (const file of files) {
+      const bytes = await readFile(file);
+      const fileName = basename(file);
+
+      // 1. Reserve
+      const reservation = await this.makeRequest('/v1/appScreenshots', {
+        method: 'POST',
+        body: {
+          data: {
+            type: 'appScreenshots',
+            attributes: { fileName, fileSize: bytes.length },
+            relationships: { appScreenshotSet: { data: { type: 'appScreenshotSets', id: set.id } } },
+          },
+        },
+      });
+      const id: string = reservation.data.id;
+
+      // 2. Upload each part where Apple says (no JWT: the URLs are pre-signed)
+      for (const op of reservation.data.attributes.uploadOperations || []) {
+        const headers: Record<string, string> = {};
+        for (const h of op.requestHeaders || []) headers[h.name] = h.value;
+        const part = bytes.subarray(op.offset, op.offset + op.length);
+        const res = await fetch(op.url, { method: op.method, headers, body: new Uint8Array(part) });
+        if (!res.ok) {
+          throw new Error(`Uploading ${fileName} failed: ${res.status} ${res.statusText} - ${await res.text()}`);
+        }
+      }
+
+      // 3. Commit
+      await this.makeRequest(`/v1/appScreenshots/${id}`, {
+        method: 'PATCH',
+        body: {
+          data: {
+            type: 'appScreenshots',
+            id,
+            attributes: { uploaded: true, sourceFileChecksum: createHash('md5').update(bytes).digest('hex') },
+          },
+        },
+      });
+      uploaded.push({ id, fileName });
+    }
+
+    // 4. Put kept + new in the intended order
+    const order = [...kept, ...uploaded.map((u) => u.id)];
+    if (order.length > 0) {
+      await this.makeRequest(`/v1/appScreenshotSets/${set.id}/relationships/appScreenshots`, {
+        method: 'PATCH',
+        body: { data: order.map((id) => ({ type: 'appScreenshots', id })) },
+      });
+    }
+
+    // 5. Wait for Apple to process them (COMPLETE or FAILED)
+    const deadline = Date.now() + (params.waitSeconds ?? 120) * 1000;
+    for (;;) {
+      for (const u of uploaded) {
+        if (u.state === 'COMPLETE' || u.state === 'FAILED') continue;
+        const shot = await this.makeRequest(`/v1/appScreenshots/${u.id}`);
+        const delivery = shot.data?.attributes?.assetDeliveryState;
+        u.state = delivery?.state;
+        u.errors = (delivery?.errors || []).map((e: any) => e.description || e.code);
+      }
+      if (uploaded.every((u) => u.state === 'COMPLETE' || u.state === 'FAILED') || Date.now() >= deadline) break;
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+
+    return {
+      locale: params.locale,
+      displayType: params.displayType,
+      screenshotSetId: set.id,
+      createdSet,
+      deleted,
+      uploaded,
+      order,
+    };
+  }
+
+  private async resolveScreenshotFiles(files?: string[], folder?: string): Promise<string[]> {
+    if (!!files?.length === !!folder) {
+      throw new Error('Give either files or folder (one of them)');
+    }
+    const list = folder
+      ? (await readdir(folder))
+          .filter((f) => SCREENSHOT_EXTENSIONS.includes(extname(f).toLowerCase()))
+          .sort((a, b) => a.localeCompare(b, 'en'))
+          .map((f) => join(folder, f))
+      : files!;
+    if (list.length === 0) throw new Error(`No .png/.jpg screenshots in ${folder}`);
+    for (const f of list) {
+      if (!SCREENSHOT_EXTENSIONS.includes(extname(f).toLowerCase())) throw new Error(`Not a .png/.jpg file: ${f}`);
+      if (!(await stat(f)).isFile()) throw new Error(`Not a file: ${f}`);
+    }
+    return list;
   }
 }

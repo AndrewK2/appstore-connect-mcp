@@ -473,6 +473,46 @@ function createMcpServer(): Server {
             required: ['versionId'],
           },
         },
+        {
+          name: 'upload_screenshots',
+          description: 'Upload local .png/.jpg screenshots into one screenshot set (language + display type) of an app store version, creating the set if needed. "replace" (default) deletes the set\'s current screenshots first, "append" adds after them; the new ones go in file order (a folder: by file name). The version must still be editable. Waits for Apple to process them and reports each one\'s state',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              versionId: {
+                type: 'string',
+                description: 'The ID of the app store version (from list_app_store_versions)',
+              },
+              locale: {
+                type: 'string',
+                description: 'The locale code (e.g. "en-US", "uk")',
+              },
+              displayType: {
+                type: 'string',
+                description: 'Screenshot display type, e.g. "APP_IPAD_PRO_3GEN_129" (13" iPad, 2064x2752), "APP_IPHONE_67" (6.9" iPhone)',
+              },
+              folder: {
+                type: 'string',
+                description: 'Absolute path of a folder whose .png/.jpg files are uploaded, sorted by file name (instead of files)',
+              },
+              files: {
+                type: 'array',
+                items: { type: 'string' },
+                description: 'Absolute paths of the files to upload, in display order (instead of folder)',
+              },
+              mode: {
+                type: 'string',
+                enum: ['replace', 'append'],
+                description: '"replace" (default) removes the set\'s current screenshots; "append" keeps them first',
+              },
+              waitSeconds: {
+                type: 'number',
+                description: 'How long to wait for Apple to finish processing the uploads (default 120)',
+              },
+            },
+            required: ['versionId', 'locale', 'displayType'],
+          },
+        },
       ],
     };
   });
@@ -1105,6 +1145,43 @@ ${details.secondarySubcategoryTwo ? `• Secondary Subcategory 2: ${details.seco
                             .join('\n')
                       )
                       .join('\n\n'),
+              },
+            ],
+          };
+        }
+
+        case 'upload_screenshots': {
+          const r = await appStoreClient.uploadScreenshots(
+            args as {
+              versionId: string;
+              locale: string;
+              displayType: string;
+              files?: string[];
+              folder?: string;
+              mode?: 'replace' | 'append';
+              waitSeconds?: number;
+            }
+          );
+          const failed = r.uploaded.filter((u) => u.state === 'FAILED');
+          const pending = r.uploaded.filter((u) => u.state !== 'COMPLETE' && u.state !== 'FAILED');
+
+          return {
+            content: [
+              {
+                type: 'text',
+                text:
+                  `${failed.length ? '⚠️' : '✅'} Screenshots uploaded: ${r.locale} - ${r.displayType}\n` +
+                  `• Screenshot set: ${r.screenshotSetId}${r.createdSet ? ' (created)' : ''}\n` +
+                  `• Deleted: ${r.deleted.length}\n` +
+                  `• Uploaded: ${r.uploaded.length}${failed.length ? `, failed: ${failed.length}` : ''}${pending.length ? `, still processing: ${pending.length}` : ''}\n` +
+                  `• Screenshots in set: ${r.order.length}\n\n` +
+                  r.uploaded
+                    .map(
+                      (u, i) =>
+                        `${i + 1}. ${u.fileName} [${u.state || 'N/A'}]` +
+                        (u.errors?.length ? `\n   ${u.errors.join('; ')}` : '')
+                    )
+                    .join('\n'),
               },
             ],
           };
